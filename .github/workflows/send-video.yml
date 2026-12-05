@@ -1,1 +1,84 @@
+name: Send large video to Telegram
 
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Direct HTTPS video link"
+        required: true
+        type: string
+        
+permissions: {}
+concurrency: telegram-video-upload
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Download
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+        run: |
+          set -euo pipefail
+          curl -fLsS --proto '=https' --proto-redir '=https' \
+            --connect-timeout 20 --max-time 900 --max-filesize 1000000000 \
+            -o "$RUNNER_TEMP/input.mkv" -- "$VIDEO_URL"
+          du -h "$RUNNER_TEMP/input.mkv"
+
+      - name: Prepare streamable MP4
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -hide_banner -loglevel error -nostdin -y \
+            -i "$RUNNER_TEMP/input.mkv" \
+            -map 0:v:0 -map '0:a:0?' \
+            -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -movflags +faststart \
+            "$RUNNER_TEMP/video.mp4"
+          test "$(stat -c %s "$RUNNER_TEMP/video.mp4")" -lt 2000000000
+
+      - name: Upload to Telegram
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          docker run -d --rm --name telegram-bot-api \
+            -p 127.0.0.1:8081:8081 \
+            -e TELEGRAM_API_ID -e TELEGRAM_API_HASH \
+            -e TELEGRAM_LOCAL=1 \
+            -v "$RUNNER_TEMP:/media:ro" \
+            aiogram/telegram-bot-api:latest
+          trap 'docker stop telegram-bot-api >/dev/null 2>&1 || true' EXIT
+
+          base="http://127.0.0.1:8081/bot${BOT_TOKEN}"
+          ready=0
+          for i in {1..30}; do
+            if curl -fs --max-time 5 "$base/getMe" | jq -e '.ok' >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != 1 ]]; then
+            echo "::error::Local Bot API did not become ready. Check credentials and bot migration."
+            exit 1
+          fi
+
+          curl -sS --max-time 1200 \
+            --data-urlencode "chat_id=$CHAT_ID" \
+            --data-urlencode "video=file:///media/video.mp4" \
+            --data-urlencode "supports_streaming=true" \
+            "$base/sendVideo" > "$RUNNER_TEMP/result.json"
+
+          jq -er '
+            if .ok and .result.video then
+              "Sent video. message_id=\(.result.message_id)"
+            else error(.description // "Telegram did not return a video")
+            end
+          ' "$RUNNER_TEMP/result.json"
