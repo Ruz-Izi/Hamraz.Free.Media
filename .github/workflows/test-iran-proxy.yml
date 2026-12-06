@@ -1,0 +1,33 @@
+name: Test Iran Proxy Download
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Direct HTTPS video URL"
+        required: true
+        type: string
+      proxy_url:
+        description: "Iran proxy, e.g. socks5h://IP:PORT"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download first 4 KiB
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+          PROXY_URL: ${{ inputs.proxy_url }}
+        run: |
+          curl --silent --show-error --fail --location \
+            --proto '=https' --proto-redir '=https' \
+            --proxy "$PROXY_URL" \
+            --connect-timeout 8 --max-time 25 \
+            --range 0-4095 --max-filesize 16384 \
+            --output /dev/null \
+            --write-out 'HTTP %{http_code} | bytes=%{size_download} | type=%{content_type}\n' \
+            -- "$VIDEO_URL"
