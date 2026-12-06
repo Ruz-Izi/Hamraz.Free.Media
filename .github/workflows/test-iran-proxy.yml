@@ -8,8 +8,8 @@ on:
         required: true
         type: string
       proxy_url:
-        description: "Iran proxy, e.g. socks5h://IP:PORT"
-        required: true
+        description: "Optional proxy (socks5h://IP:PORT or http://IP:PORT)"
+        required: false
         type: string
 
 permissions: {}
